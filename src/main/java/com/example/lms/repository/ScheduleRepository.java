@@ -22,6 +22,6 @@ public interface ScheduleRepository extends JpaRepository<Schedule, Long> {
 
     // Удаление всего расписания старше 1 года для фоновой задачи @Scheduled
     @Modifying
-    @Query("DELETE FROM Schedule AS s WHERE s.endTime < :cutoofDate")
+    @Query("DELETE FROM Schedule AS s WHERE s.endTime < :cutoffDate")
     int deleteAllOlderThan(@Param("cutoffDate") LocalDateTime cutoffDate);
 }
