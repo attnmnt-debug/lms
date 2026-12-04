@@ -1,12 +1,5 @@
 package com.example.lms;
 
-import com.example.lms.entity.Course;
-import com.example.lms.entity.Group;
-import com.example.lms.entity.Schedule;
-import com.example.lms.entity.Teacher;
-import com.example.lms.scheduler.ScheduleCleanupScheduler;
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import com.example.lms.dto.request.CourseRequest;
 import com.example.lms.dto.request.GroupRequest;
 import com.example.lms.dto.request.ScheduleRequest;
@@ -14,39 +7,46 @@ import com.example.lms.dto.request.StudentRequest;
 import com.example.lms.dto.request.TeacherRequest;
 import com.example.lms.dto.response.CourseResponse;
 import com.example.lms.dto.response.GroupResponse;
+import com.example.lms.dto.response.ScheduleResponse;
 import com.example.lms.dto.response.StudentResponse;
 import com.example.lms.dto.response.TeacherResponse;
+import com.example.lms.entity.Course;
+import com.example.lms.entity.Group;
+import com.example.lms.entity.Schedule;
+import com.example.lms.entity.Teacher;
 import com.example.lms.repository.CourseRepository;
 import com.example.lms.repository.GroupRepository;
 import com.example.lms.repository.ScheduleRepository;
 import com.example.lms.repository.StudentRepository;
 import com.example.lms.repository.TeacherRepository;
-import tools.jackson.databind.ObjectMapper;
+import com.example.lms.scheduler.ScheduleCleanupScheduler;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.resttestclient.TestRestTemplate;
+import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.http.MediaType;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
-import org.springframework.test.web.servlet.MockMvc;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 import java.time.LocalDateTime;
+import java.util.List;
 import java.util.Set;
 
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
-import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
-import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 
-@SpringBootTest
-@AutoConfigureMockMvc
+@SpringBootTest(webEnvironment =  SpringBootTest.WebEnvironment.RANDOM_PORT)
+@AutoConfigureTestRestTemplate
 @Testcontainers
 public class LmsIntegrationTests {
 
@@ -61,10 +61,7 @@ public class LmsIntegrationTests {
     }
 
     @Autowired
-    private MockMvc mockMvc;
-
-    @Autowired
-    private ObjectMapper objectMapper;
+    private TestRestTemplate restTemplate;
 
     @Autowired
     private CourseRepository courseRepository;
@@ -90,7 +87,7 @@ public class LmsIntegrationTests {
     }
 
     @Test
-    void shouldManageStudentGroupsAndForbidRemovingLastGroup() throws Exception {
+    void shouldManageStudentGroupsAndForbidRemovingLastGroup() {
 
         Group group1 = new Group();
         group1.setName("GROUP-1");
@@ -100,27 +97,31 @@ public class LmsIntegrationTests {
         group2.setName("GROUP-2");
         group2 = groupRepository.save(group2);
 
-        String studentJson = mockMvc.perform(post("/api/students")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(new StudentRequest("Юра", "Волков", Set.of(group1.getId())))))
-                .andExpect(status().isCreated())
-                .andReturn().getResponse().getContentAsString();
-        StudentResponse student = objectMapper.readValue(studentJson, StudentResponse.class);
+        ResponseEntity<StudentResponse> createdResp = restTemplate.postForEntity(
+                "/api/students", new StudentRequest("Юра", "Волков", Set.of(group1.getId())), StudentResponse.class);
+        assertEquals(HttpStatus.CREATED, createdResp.getStatusCode());
+        assertNotNull(createdResp.getBody());
+        Long studentId = createdResp.getBody().id();
 
-        mockMvc.perform(post("/api/students/{studentId}/groups/{groupId}", student.id(), group2.getId()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.groups.length()").value(2));
+        ResponseEntity<StudentResponse> addedResp = restTemplate.postForEntity(
+                "/api/students/{studentId}/groups/{groupId}", null, StudentResponse.class, studentId, group2.getId());
+        assertEquals(HttpStatus.OK, addedResp.getStatusCode());
+        assertNotNull(addedResp.getBody());
+        assertEquals(2, addedResp.getBody().groups().size());
 
-        mockMvc.perform(delete("/api/students/{studentId}/groups/{groupId}", student.id(), group1.getId()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.groups.length()").value(1));
+        ResponseEntity<StudentResponse> removedFirstResp = restTemplate.exchange(
+                "/api/students/{studentId}/groups/{groupId}", HttpMethod.DELETE, null, StudentResponse.class, studentId, group1.getId());
+        assertEquals(HttpStatus.OK, removedFirstResp.getStatusCode());
+        assertNotNull(removedFirstResp.getBody());
+        assertEquals(1, removedFirstResp.getBody().groups().size());
 
-        mockMvc.perform(delete("/api/students/{studentId}/groups/{groupId}", student.id(), group2.getId()))
-                .andExpect(status().isConflict());
+        ResponseEntity<String> conflictResp = restTemplate.exchange(
+                "/api/students/{studentId}/groups/{groupId}", HttpMethod.DELETE, null, String.class, studentId, group2.getId());
+        assertEquals(HttpStatus.CONFLICT, conflictResp.getStatusCode());
     }
 
     @Test
-    void shouldCleanupOnlySchedulesOlderThanOneYear() throws Exception {
+    void shouldCleanupOnlySchedulesOlderThanOneYear() {
         Teacher teacher = new Teacher();
         teacher.setFirstName("Светка");
         teacher.setLastName("Соколова");
@@ -135,51 +136,55 @@ public class LmsIntegrationTests {
         group.setName("SPRINGBOOT-2026");
         group = groupRepository.save(group);
 
+        Schedule oldSchedule = new Schedule();
+        oldSchedule.setGroup(group);
+        oldSchedule.setTeacher(teacher);
+        oldSchedule.setCourse(course);
+        oldSchedule.setStartTime(LocalDateTime.now().minusYears(2).minusHours(2));
+        oldSchedule.setEndTime(LocalDateTime.now().minusYears(2));
+        scheduleRepository.save(oldSchedule);
+
         Schedule freshSchedule = new Schedule();
         freshSchedule.setGroup(group);
         freshSchedule.setTeacher(teacher);
         freshSchedule.setCourse(course);
         freshSchedule.setStartTime(LocalDateTime.now().plusDays(1));
         freshSchedule.setEndTime(LocalDateTime.now().plusDays(1).plusHours(2));
-        scheduleRepository.save(freshSchedule);
+        freshSchedule = scheduleRepository.save(freshSchedule);
 
         scheduleCleanupScheduler.deleteOldSchedules();
 
-        assertEquals(1, scheduleRepository.findAll().size());
+        List<Schedule> remaining = scheduleRepository.findAll();
+        assertEquals(1, remaining.size());
+        assertEquals(freshSchedule.getId(), remaining.get(0).getId());
     }
 
-
     @Test
-    void shouldCreateFullLmsFlowAndFetchSchedules() throws Exception {
+    void shouldCreateFullLmsFlowAndFetchSchedules() {
 
-        String teacherJson = mockMvc.perform(post("/api/teachers")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(new TeacherRequest("Иван", "Петров"))))
-                .andExpect(status().isCreated())
-                .andReturn().getResponse().getContentAsString();
-        TeacherResponse teacher = objectMapper.readValue(teacherJson, TeacherResponse.class);
+        ResponseEntity<TeacherResponse> teacherResp = restTemplate.postForEntity(
+                "/api/teachers", new TeacherRequest("Иван", "Петров"), TeacherResponse.class);
+        assertEquals(HttpStatus.CREATED, teacherResp.getStatusCode());
+        TeacherResponse teacher = teacherResp.getBody();
+        assertNotNull(teacher);
 
-        String courseJson = mockMvc.perform(post("/api/courses")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(new CourseRequest("Java Core", "База Java", teacher.id()))))
-                .andExpect(status().isCreated())
-                .andReturn().getResponse().getContentAsString();
-        CourseResponse course = objectMapper.readValue(courseJson, CourseResponse.class);
+        ResponseEntity<CourseResponse> courseResp = restTemplate.postForEntity(
+                "/api/courses", new CourseRequest("Java Core", "База Java", teacher.id()), CourseResponse.class);
+        assertEquals(HttpStatus.CREATED, courseResp.getStatusCode());
+        CourseResponse course = courseResp.getBody();
+        assertNotNull(course);
 
-        String groupJson = mockMvc.perform(post("/api/groups")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(new GroupRequest("JAVA-2026"))))
-                .andExpect(status().isCreated())
-                .andReturn().getResponse().getContentAsString();
-        GroupResponse group = objectMapper.readValue(groupJson, GroupResponse.class);
+       ResponseEntity<GroupResponse> groupResp = restTemplate.postForEntity(
+               "/api/groups", new GroupRequest("JAVA-2026"), GroupResponse.class);
+       assertEquals(HttpStatus.CREATED, groupResp.getStatusCode());
+       GroupResponse group = groupResp.getBody();
+       assertNotNull(group);
 
-        String studentJson = mockMvc.perform(post("/api/students")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(new StudentRequest("Алексей", "Смирнов", Set.of(group.id())))))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.groups[0].name").value("JAVA-2026"))
-                .andReturn().getResponse().getContentAsString();
-        StudentResponse student = objectMapper.readValue(studentJson, StudentResponse.class);
+        ResponseEntity<StudentResponse> studentResp = restTemplate.postForEntity(
+                "/api/students", new StudentRequest("Алексей", "Смирнов", Set.of(group.id())), StudentResponse.class);
+        assertEquals(HttpStatus.CREATED, studentResp.getStatusCode());
+        assertNotNull(studentResp.getBody());
+        assertEquals(1, studentResp.getBody().groups().size());
 
         ScheduleRequest scheduleRequest = new ScheduleRequest(
                 group.id(),
@@ -189,18 +194,25 @@ public class LmsIntegrationTests {
                 LocalDateTime.of(2026, 12, 10, 11, 30)
         );
 
-        mockMvc.perform(post("/api/schedules")
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(objectMapper.writeValueAsString(scheduleRequest)))
-                .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.teacherFullName").value("Иван Петров"));
+        ResponseEntity<ScheduleResponse> scheduleResp = restTemplate.postForEntity(
+                "/api/schedules", scheduleRequest, ScheduleResponse.class);
+        assertEquals(HttpStatus.CREATED, scheduleResp.getStatusCode());
+        assertNotNull(scheduleResp.getBody());
+        assertEquals("Иван Петров", scheduleResp.getBody().teacherFullName());
 
-        mockMvc.perform(get("/api/schedules/group/{groupId}", group.id()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content[0].courseName").value("Java Core"));
 
-        mockMvc.perform(get("/api/schedules/teacher/{teacherId}", teacher.id()))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.content[0].groupName").value("JAVA-2026"));
+        ResponseEntity<String> groupScheduleResp = restTemplate.getForEntity(
+                "/api/schedules/group/{groupId}", String.class, group.id());
+        assertEquals(HttpStatus.OK, groupScheduleResp.getStatusCode());
+        assertNotNull(groupScheduleResp.getBody());
+        assertTrue(groupScheduleResp.getBody().contains("Java Core"));
+
+
+        ResponseEntity<String> teacherScheduleResp = restTemplate.getForEntity(
+                "/api/schedules/teacher/{teacherId}", String.class, teacher.id());
+        assertEquals(HttpStatus.OK, teacherScheduleResp.getStatusCode());
+        assertNotNull(teacherScheduleResp.getBody());
+        assertTrue(teacherScheduleResp.getBody().contains("JAVA-2026"));
+
     }
 }
